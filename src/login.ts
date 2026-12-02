@@ -161,7 +161,7 @@ function existingQqDeviceQuery(session?: MusicAccountSession): Record<string, st
   return { qq_android_identity: session.deviceState! };
 }
 
-function sendLoginPage(loginPageHtml?: string) {
+export function sendLoginPage(loginPageHtml?: string) {
   return (_req: Request, res: Response): void => {
     res.type('html').set('Cache-Control', 'no-store');
     if (loginPageHtml !== undefined) {

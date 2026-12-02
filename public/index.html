@@ -23,6 +23,7 @@
         <nav id="main-navigation" class="navbar-center ml-4 items-center gap-1 max-sm:hidden" aria-label="主导航">
           <button class="nav-item tauri-only" data-page="home" type="button">首页</button>
           <button class="nav-item" data-page="login" type="button">账号</button>
+          <button id="nav-settings" class="nav-item hidden" data-page="settings" type="button">配置</button>
         </nav>
         <div class="navbar-end ml-auto w-auto gap-2">
           <span class="proxy-status tauri-only max-sm:hidden"><span class="status-dot"></span>本地代理运行中</span>
@@ -115,6 +116,12 @@
                 </fieldset>
               </div>
             </article>
+          </div>
+          <div id="mobile-settings-entry" class="hidden sm:hidden mt-5">
+            <button id="open-settings" class="btn btn-outline w-full justify-between" type="button">
+              <span>系统配置</span>
+              <span aria-hidden="true">›</span>
+            </button>
           </div>
           <section id="account-directory" class="hidden mt-6">
             <div class="card-title-row mb-3"><h2 class="text-base font-semibold">账号目录</h2><span id="account-directory-count" class="badge badge-ghost"></span></div>
@@ -256,13 +263,36 @@
         </div>
         <p id="login-error" class="message error max-w-2xl" role="alert"></p>
       </section>
+
+      <section id="settings-page" class="page hidden">
+        <header class="page-header max-sm:hidden">
+          <p class="eyebrow">PROPERTIES</p>
+          <h1>配置管理</h1>
+          <p>管理服务全局运行参数，保存后实时生效。</p>
+        </header>
+        <div class="max-w-2xl">
+          <article class="card card-border bg-base-100">
+            <div class="card-body">
+              <div class="card-title-row">
+                <h2 class="card-title">系统配置</h2>
+                <span class="badge badge-soft">白名单预注册</span>
+              </div>
+              <div id="properties-list" class="grid gap-3"></div>
+              <p id="properties-message" class="message" aria-live="polite"></p>
+              <div class="button-row">
+                <button id="save-properties" class="btn btn-primary" type="button" disabled>保存配置</button>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
     </main>
   </div>
 
   <dialog id="admin-dialog" class="modal" aria-labelledby="admin-title">
     <form id="admin-form" class="modal-box">
       <h2 id="admin-title" class="text-lg font-bold">管理员模式</h2>
-      <p class="py-1 text-sm text-base-content/60">输入密钥后可管理全部账号。</p>
+      <p class="py-1 text-sm text-base-content/60">输入密钥后可管理全部账号与系统配置。</p>
       <fieldset class="fieldset">
         <legend class="fieldset-legend">管理员密钥</legend>
         <input id="admin-password" class="input w-full" type="password" autocomplete="off" required>

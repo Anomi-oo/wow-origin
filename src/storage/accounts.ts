@@ -8,6 +8,8 @@ import {
   ACCOUNT_SCHEMA_SQL, SCALAR_ACCOUNT_MIGRATION, MIGRATE_ACCOUNT_SCALARS_SQL,
   accountValues, rowToAccount, type StoredAccountRow
 } from './sqliteAccountSchema';
+import { SqlitePropertyStore, type PropertyStore } from './properties';
+import type { PropertyEnvSource } from './sqlitePropertySchema';
 
 export interface AccountStore {
   readonly location: string;
@@ -104,6 +106,10 @@ export class SqliteAccountStore implements AccountStore {
 
   delete(apiAccessKey: string): void {
     this.database.prepare('DELETE FROM accounts WHERE api_access_key = ?').run(apiAccessKey);
+  }
+
+  createPropertyStore(env: PropertyEnvSource = process.env): PropertyStore {
+    return SqlitePropertyStore.fromDatabase(this.database, this.location, env);
   }
 
   close(): void {

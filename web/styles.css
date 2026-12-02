@@ -167,6 +167,8 @@ html:not(.tauri) .tauri-only { display: none !important; }
   .switch-row { @apply flex items-center justify-between gap-4 rounded-box border border-base-300 px-4 py-2.5; }
   .switch-row > span { @apply grid gap-0.5; }
   .switch-row small { @apply text-xs text-base-content/60; }
+  .property-card { @apply gap-2 rounded-box border border-base-300 px-4 py-3; }
+  .property-key { @apply rounded bg-base-200 px-1.5 py-0.5 font-mono text-xs font-normal text-base-content/70; }
 
   /* 账号身份区：PC 端 flex 横排、gap 分隔，左侧字段占满剩余宽度；右侧二维码列固定 158pt，
      加上 6pt 间距与一行说明正好等于左侧两个字段加说明的高度（180pt）。手机端纵向堆叠，二维码居中、说明在其下方。 */

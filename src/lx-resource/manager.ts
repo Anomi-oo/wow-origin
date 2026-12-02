@@ -67,7 +67,8 @@ function safeErrorMessage(error: unknown): string {
 }
 
 export class LxSourceManager implements LxTrackUrlResolver, LxSourceLifecycle {
-  private readonly globalConfigs: LxSourceConfig[];
+  private globalConfigs: LxSourceConfig[];
+  private accountSourceGroups: readonly (readonly string[])[] = [];
   private configs: LxSourceConfig[];
   private readonly cacheDirectory: string;
   private readonly downloadSourceImpl: (url: string) => Promise<string>;
@@ -98,13 +99,26 @@ export class LxSourceManager implements LxTrackUrlResolver, LxSourceLifecycle {
   }
 
   /**
+   * 实时替换全局洛雪源列表，并与当前所有账号源重新对齐；新增源后台加载，不再被引用的源自动排空终止。
+   */
+  setGlobalSources(urls: readonly string[]): void {
+    this.globalConfigs = createLxSourceConfigs(urls);
+    this.reconcileDesiredSources();
+  }
+
+  /**
    * 让管理器持有全局源与所有账号源的并集。相同 URL 只注册一次；账号
    * 自己的调用顺序由 resolveTrackUrl 的 accountSources 参数决定。
    */
   reconcileAccountSources(sourceGroups: readonly (readonly string[])[]): void {
+    this.accountSourceGroups = sourceGroups.map((sources) => [...sources]);
+    this.reconcileDesiredSources();
+  }
+
+  private reconcileDesiredSources(): void {
     const desired = new Map<string, LxSourceConfig>();
     this.globalConfigs.forEach((config) => desired.set(config.hash, config));
-    sourceGroups.forEach((sources) => {
+    this.accountSourceGroups.forEach((sources) => {
       createLxSourceConfigs(sources).forEach((config) => desired.set(config.hash, config));
     });
 
@@ -119,7 +133,7 @@ export class LxSourceManager implements LxTrackUrlResolver, LxSourceLifecycle {
 
     if (!this.initialLoad || this.stopped) return;
     this.configs
-      .filter((config) => !previousHashes.has(config.hash))
+      .filter((config) => !previousHashes.has(config.hash) || !this.sources.has(config.hash))
       .forEach((config) => {
         void this.runExclusive(config, () => this.loadAtStartup(config));
       });
@@ -201,7 +215,7 @@ export class LxSourceManager implements LxTrackUrlResolver, LxSourceLifecycle {
   }
 
   private async loadAtStartup(config: LxSourceConfig): Promise<void> {
-    if (this.stopped) return;
+    if (this.stopped || this.sources.has(config.hash)) return;
     await fs.mkdir(this.cacheDirectory, { recursive: true });
     const cachePath = getLxSourceCachePath(this.cacheDirectory, config.hash);
 

@@ -5,14 +5,19 @@
     apiBase: '', page: 'home', mode: '', platform: 'qq', kugouEdition: 'standard', token: '', timer: null,
     accountQrTimer: null, accountQrSequence: 0, account: null, status: null,
     method: 'qr', qrType: 'qq', loginSequence: 0, phoneToken: '', phoneRetryAt: 0, phoneTimer: null,
-    step: 'login-choose'
+    step: 'login-choose',
+    properties: [], propertiesSequence: 0, pendingPage: ''
   };
+  const propertyControls = new Map();
 
   function isAdmin() { return isTauri() || Boolean(state.adminPassword); }
+  function canManageProperties() { return isAdmin() && Boolean(state.status?.propertiesEnabled); }
   function adminHeaders(password = state.adminPassword) { return password ? { Authorization: `Bearer ${password}` } : {}; }
   function isTauri() { return Boolean(window.__TAURI__?.core?.invoke); }
   document.documentElement.classList.toggle('tauri', isTauri());
+  function isSettingsLocation() { return location.pathname === '/settings' || location.hash === '#settings'; }
   function initialPage() {
+    if (isSettingsLocation() && canManageProperties()) return 'settings';
     if (!isTauri()) return 'login';
     return location.pathname === '/login' || location.hash === '#login' ? 'login' : 'home';
   }
@@ -28,8 +33,13 @@
   }
   function setBusy(button, busy, label) {
     button.disabled = busy;
-    if (busy) { button.dataset.label = button.textContent; button.textContent = label; }
-    else if (button.dataset.label) { button.textContent = button.dataset.label; delete button.dataset.label; }
+    if (busy) {
+      if (!button.dataset.label) button.dataset.label = button.textContent;
+      button.textContent = label;
+    } else if (button.dataset.label) {
+      button.textContent = button.dataset.label;
+      delete button.dataset.label;
+    }
   }
   async function copyText(value, button) {
     if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(value);
@@ -64,7 +74,8 @@
       }
       $('splash').classList.add('hidden');
       $('app-shell').classList.remove('hidden');
-      navigate(initialPage(), false);
+      updateSettingsNavigation();
+      syncRouteFromLocation();
     } catch (error) {
       $('splash-message').textContent = error.message || '启动失败';
       if (isTauri()) $('retry-backend').classList.remove('hidden');
@@ -89,19 +100,55 @@
     if (state.account) renderAccountQr();
   }
 
+  function fallbackLocationUrl() {
+    return isTauri() ? '#home' : '/login';
+  }
+  function updateSettingsNavigation() {
+    const visible = canManageProperties();
+    $('nav-settings').classList.toggle('hidden', !visible);
+    $('mobile-settings-entry').classList.toggle('hidden', !visible);
+    $('nav-settings').classList.toggle('active', state.page === 'settings');
+  }
+  function syncRouteFromLocation() {
+    if (isSettingsLocation()) {
+      if (canManageProperties()) {
+        navigate('settings', false);
+        return;
+      }
+      if (!isTauri() && state.status?.adminManagementEnabled && state.status?.propertiesEnabled) {
+        state.pendingPage = 'settings';
+        navigate('login', false);
+        if (!$('admin-dialog').open) openAdminDialog();
+        return;
+      }
+      navigate(initialPage(), false);
+      history.replaceState({}, '', fallbackLocationUrl());
+      return;
+    }
+    state.pendingPage = '';
+    navigate(initialPage(), false);
+  }
+
   function navigate(page, updateLocation = true) {
     if (!isTauri() && page === 'home') page = 'login';
+    if (page === 'settings' && !canManageProperties()) page = 'login';
     if (page !== 'login') backToChoose();
     state.page = page;
     document.body.dataset.page = page;
     $('home-page').classList.toggle('hidden', page !== 'home');
     $('login-page').classList.toggle('hidden', page !== 'login');
+    $('settings-page').classList.toggle('hidden', page !== 'settings');
     document.querySelectorAll('.nav-item').forEach((item) => item.classList.toggle('active', item.dataset.page === page));
+    updateSettingsNavigation();
     updateAccountNavigationActive();
     renderBreadcrumbs();
+    if (page === 'settings') loadProperties();
     if (updateLocation) {
-      if (isTauri()) history.replaceState({}, '', page === 'login' ? '#login' : '#home');
-      else history.pushState({}, '', page === 'login' ? '/login' : '/');
+      if (isTauri()) history.replaceState({}, '', page === 'settings' ? '#settings' : page === 'login' ? '#login' : '#home');
+      else {
+        const targetPath = page === 'settings' ? '/settings' : page === 'login' ? '/login' : '/';
+        if (location.pathname !== targetPath || location.hash) history.pushState({}, '', targetPath);
+      }
     }
   }
   function showStep(id) {
@@ -117,7 +164,10 @@
     const list = $('breadcrumb-list');
     const crumbs = [];
     if (isTauri()) crumbs.push({ label: '首页', action: () => navigate('home') });
-    if (state.page === 'login') {
+    if (state.page === 'settings') {
+      if (!isTauri()) crumbs.push({ label: '账号', action: () => navigate('login') });
+      crumbs.push({ label: '配置管理' });
+    } else if (state.page === 'login') {
       crumbs.push({ label: '账号', action: backToChoose });
       const accountName = state.account?.name || state.account?.accountName || '';
       if (state.step === 'account-config') crumbs.push({ label: accountName || '账号配置' });
@@ -473,13 +523,21 @@
     (sources.length ? sources : ['']).forEach((source) => addSourceInput(source));
   }
   function isSafeSourceUrl(value) { return value === '' || /^https?:\/\//i.test(value); }
-  function addSourceInput(value = '') {
-    const list = $('lx-source-list'); if (list.children.length >= 10) return;
+  function appendSourceRow(list, value = '', editable = true, placeholder = 'https://example.com/source.js') {
+    if (editable && list.children.length >= 10) return;
     const row = document.createElement('div'); row.className = 'copy-row';
-    const input = document.createElement('input'); input.type = 'url'; input.className = 'input w-full'; input.placeholder = 'https://example.com/source.js'; input.value = isSafeSourceUrl(value) ? value : '';
-    const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'btn'; remove.textContent = '删除';
-    remove.addEventListener('click', () => { row.remove(); if (!list.children.length) addSourceInput(); });
-    row.append(input, remove); list.append(row);
+    const input = document.createElement('input'); input.type = 'url'; input.className = 'input w-full';
+    input.placeholder = placeholder; input.value = isSafeSourceUrl(value) ? value : ''; input.disabled = !editable;
+    row.append(input);
+    if (editable) {
+      const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'btn'; remove.textContent = '删除';
+      remove.addEventListener('click', () => { row.remove(); if (!list.children.length) appendSourceRow(list, '', true, placeholder); });
+      row.append(remove);
+    }
+    list.append(row);
+  }
+  function addSourceInput(value = '') {
+    appendSourceRow($('lx-source-list'), value);
   }
   async function refreshAuthorization() {
     const button = $('refresh-auth');
@@ -520,6 +578,147 @@
     finally { setBusy(button, false); }
   }
 
+  function setPropertiesMessage(text, kind = '') {
+    const message = $('properties-message');
+    message.textContent = text;
+    message.className = kind ? `message ${kind}` : 'message';
+  }
+  function createPropertyHeader(item) {
+    const title = document.createElement('span');
+    title.className = 'flex flex-wrap items-center gap-1.5';
+    const label = document.createElement('strong');
+    label.className = 'text-sm font-semibold';
+    label.textContent = item.label || item.key;
+    const keyTag = document.createElement('code');
+    keyTag.className = 'property-key';
+    keyTag.textContent = item.key;
+    title.append(label, keyTag);
+    return title;
+  }
+  function renderProperties(items) {
+    const container = $('properties-list');
+    container.replaceChildren();
+    propertyControls.clear();
+    $('save-properties').disabled = !items.some((item) => item.editable);
+
+    items.forEach((item) => {
+      if (item.type === 'boolean') {
+        const row = document.createElement('label');
+        row.id = `property-field-${item.key}`;
+        row.className = item.editable ? 'switch-row' : 'switch-row opacity-70';
+        const info = document.createElement('span');
+        const desc = document.createElement('small');
+        desc.textContent = item.description || '';
+        info.append(createPropertyHeader(item), desc);
+        if (!item.editable && item.disabledReason) {
+          const reason = document.createElement('small');
+          reason.id = `property-disabled-${item.key}`;
+          reason.className = 'text-warning';
+          reason.textContent = item.disabledReason;
+          info.append(reason);
+        }
+        const input = document.createElement('input');
+        input.id = `property-input-${item.key}`;
+        input.type = 'checkbox';
+        input.setAttribute('role', 'switch');
+        input.className = 'toggle toggle-primary';
+        input.checked = item.value === 'true';
+        input.disabled = !item.editable;
+        row.append(info, input);
+        container.append(row);
+        if (item.editable) {
+          propertyControls.set(item.key, () => (input.checked ? 'true' : 'false'));
+        }
+        return;
+      }
+
+      if (item.type === 'url_list') {
+        const field = document.createElement('fieldset');
+        field.id = `property-field-${item.key}`;
+        field.className = item.editable ? 'fieldset property-card' : 'fieldset property-card opacity-75';
+        const heading = document.createElement('div');
+        heading.className = 'field-heading';
+        heading.append(createPropertyHeader(item));
+        const list = document.createElement('div');
+        list.id = `property-sources-${item.key}`;
+        list.className = 'source-list';
+        const placeholder = item.editable ? 'https://example.com/source.js' : '由构建期环境变量 CF_LX_SOURCE_URL 控制';
+        if (item.editable) {
+          const addButton = document.createElement('button');
+          addButton.id = `property-add-${item.key}`;
+          addButton.type = 'button';
+          addButton.className = 'btn btn-ghost btn-xs';
+          addButton.textContent = '＋ 添加地址';
+          addButton.addEventListener('click', () => appendSourceRow(list, '', true, placeholder));
+          heading.append(addButton);
+        }
+        const desc = document.createElement('p');
+        desc.className = 'text-xs text-base-content/60';
+        desc.textContent = item.description || '';
+        const urls = String(item.value || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+        (urls.length ? urls : ['']).forEach((url) => appendSourceRow(list, url, Boolean(item.editable), placeholder));
+        field.append(heading, desc, list);
+        if (!item.editable && item.disabledReason) {
+          const reason = document.createElement('p');
+          reason.id = `property-disabled-${item.key}`;
+          reason.className = 'text-xs text-warning';
+          reason.textContent = item.disabledReason;
+          field.append(reason);
+        }
+        container.append(field);
+        if (item.editable) {
+          propertyControls.set(item.key, () => (
+            [...list.children].map((row) => row.children[0].value.trim()).filter(Boolean).join('\n')
+          ));
+        }
+      }
+    });
+  }
+  async function loadProperties() {
+    if (!canManageProperties()) return;
+    const sequence = ++state.propertiesSequence;
+    if (!propertyControls.size) $('save-properties').disabled = true;
+    setPropertiesMessage('正在加载配置…');
+    try {
+      const items = await request('/app/api/properties', { headers: adminHeaders() });
+      if (sequence !== state.propertiesSequence || !canManageProperties()) return;
+      state.properties = Array.isArray(items) ? items : [];
+      setPropertiesMessage('');
+      renderProperties(state.properties);
+    } catch (error) {
+      if (sequence === state.propertiesSequence) {
+        $('save-properties').disabled = propertyControls.size === 0;
+        setPropertiesMessage(error.message || '配置读取失败', 'error');
+      }
+    }
+  }
+  async function saveProperties() {
+    if (!canManageProperties() || $('save-properties').disabled) return;
+    const sequence = ++state.propertiesSequence;
+    const button = $('save-properties');
+    setBusy(button, true, '正在保存…');
+    setPropertiesMessage('');
+    try {
+      const properties = {};
+      propertyControls.forEach((readValue, key) => { properties[key] = readValue(); });
+      const updated = await request('/app/api/properties', {
+        method: 'PUT',
+        headers: { ...adminHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ properties })
+      });
+      if (sequence !== state.propertiesSequence || !canManageProperties()) return;
+      state.properties = Array.isArray(updated) ? updated : [];
+      renderProperties(state.properties);
+      setPropertiesMessage('配置已保存，已实时生效', 'success');
+    } catch (error) {
+      if (sequence === state.propertiesSequence) {
+        setPropertiesMessage(error.message || '保存失败', 'error');
+      }
+    } finally {
+      setBusy(button, false);
+    }
+  }
+
   function clearAccountView() {
     backToChoose();
     state.accountQrSequence += 1;
@@ -528,23 +727,38 @@
     $('account-origin-qr').removeAttribute('src'); $('account-add-link').removeAttribute('href'); $('lx-source-list').replaceChildren();
     $('verify-key').value = ''; $('delete-account').classList.add('hidden');
   }
+  function openAdminDialog() {
+    $('admin-error').textContent = ''; $('admin-password').value = '';
+    $('admin-dialog').showModal(); $('admin-password').focus();
+  }
+  function clearPendingSettingsRoute() {
+    if (state.adminPassword || state.pendingPage !== 'settings') return;
+    state.pendingPage = '';
+    if (isSettingsLocation()) history.replaceState({}, '', fallbackLocationUrl());
+  }
   function leaveAdmin() {
     state.adminSequence += 1; state.adminPassword = ''; state.deleteKey = '';
+    state.propertiesSequence += 1; state.properties = []; state.pendingPage = '';
+    propertyControls.clear();
+    $('properties-list').replaceChildren();
+    $('save-properties').disabled = true;
+    setPropertiesMessage('');
     clearAccountView();
     $('desktop-account-navigation')?.remove();
     $('account-directory').classList.add('hidden');
     $('manage-account-card').classList.remove('hidden');
     document.documentElement.classList.remove('web-admin');
     $('admin-mode').textContent = '管理员模式';
+    updateSettingsNavigation();
+    if (state.page === 'settings') navigate('login');
   }
   $('admin-mode').addEventListener('click', () => {
     if (state.adminPassword) { leaveAdmin(); return; }
-    $('admin-error').textContent = ''; $('admin-password').value = '';
-    $('admin-dialog').showModal(); $('admin-password').focus();
+    openAdminDialog();
   });
-  $('admin-cancel').addEventListener('click', () => { state.adminSequence += 1; $('admin-dialog').close(); });
-  $('admin-dialog').addEventListener('close', () => { $('admin-password').value = ''; });
-  $('admin-dialog').addEventListener('cancel', () => { state.adminSequence += 1; });
+  $('admin-cancel').addEventListener('click', () => { state.adminSequence += 1; clearPendingSettingsRoute(); $('admin-dialog').close(); });
+  $('admin-dialog').addEventListener('close', () => { $('admin-password').value = ''; clearPendingSettingsRoute(); });
+  $('admin-dialog').addEventListener('cancel', () => { state.adminSequence += 1; clearPendingSettingsRoute(); });
   $('admin-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     if ($('admin-submit').disabled) return;
@@ -558,6 +772,14 @@
       $('admin-dialog').close();
       document.documentElement.classList.add('web-admin');
       $('admin-mode').textContent = '退出管理员模式';
+      updateSettingsNavigation();
+      if (state.pendingPage === 'settings' && canManageProperties()) {
+        state.pendingPage = '';
+        navigate('settings', false);
+        if (!isTauri() && (location.pathname !== '/settings' || location.hash)) {
+          history.replaceState({}, '', '/settings');
+        }
+      }
       await loadDesktopAccounts();
       $('delete-account').classList.toggle('hidden', !state.account);
     } catch (error) { if (sequence === state.adminSequence) $('admin-error').textContent = error.message; }
@@ -588,8 +810,12 @@
     finally { setBusy($('delete-confirm'), false); $('delete-cancel').disabled = false; }
   });
 
-  document.querySelectorAll('.nav-item').forEach((button) => button.addEventListener('click', () => navigate(button.dataset.page)));
-  window.addEventListener('popstate', () => navigate(initialPage(), false));
+  const navButtons = [...document.querySelectorAll('.nav-item')];
+  navButtons.forEach((button) => button.addEventListener('click', () => navigate(button.dataset.page)));
+  if (!navButtons.includes($('nav-settings'))) $('nav-settings').addEventListener('click', () => navigate('settings'));
+  $('open-settings').addEventListener('click', () => navigate('settings'));
+  $('save-properties').addEventListener('click', saveProperties);
+  window.addEventListener('popstate', syncRouteFromLocation);
   $('address-select').addEventListener('change', renderSelectedAddress);
   $('copy-host').addEventListener('click', () => copyText($('host-value').textContent, $('copy-host')));
   $('copy-key').addEventListener('click', () => copyText($('account-key').textContent, $('copy-key')));

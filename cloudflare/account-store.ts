@@ -5,14 +5,14 @@ import {
   accountValues, rowToAccount, type StoredAccountRow
 } from '../src/storage/sqliteAccountSchema';
 
-type SqlStorage = {
+export type SqlStorage = {
   exec(query: string, ...bindings: unknown[]): Iterable<Record<string, unknown>> & {
     toArray?: () => Record<string, unknown>[];
   };
 };
 
-function rows(cursor: ReturnType<SqlStorage['exec']>): StoredAccountRow[] {
-  return (cursor.toArray ? cursor.toArray() : Array.from(cursor)) as StoredAccountRow[];
+export function sqlRows<T = StoredAccountRow>(cursor: ReturnType<SqlStorage['exec']>): T[] {
+  return (cursor.toArray ? cursor.toArray() : Array.from(cursor)) as T[];
 }
 
 /** AccountStore backed by the SQLite database embedded in one Durable Object. */
@@ -21,19 +21,19 @@ export class DurableObjectAccountStore implements AccountStore {
 
   constructor(private readonly sql: SqlStorage) {
     this.sql.exec(ACCOUNT_SCHEMA_SQL);
-    const columns = rows(this.sql.exec('PRAGMA table_info(accounts)'));
+    const columns = sqlRows(this.sql.exec('PRAGMA table_info(accounts)'));
     if (!columns.some(column => column.name === 'deviceId')) this.sql.exec('ALTER TABLE accounts ADD COLUMN deviceId TEXT');
     if (!columns.some(column => column.name === 'device_state')) this.sql.exec('ALTER TABLE accounts ADD COLUMN device_state TEXT');
     if (!columns.some(column => column.name === 'audio_source_priority')) this.sql.exec('ALTER TABLE accounts ADD COLUMN audio_source_priority TEXT');
     if (columns.some(column => column.name === 'kugou_state')) this.sql.exec('ALTER TABLE accounts DROP COLUMN kugou_state');
-    if (!rows(this.sql.exec('SELECT name FROM account_migrations WHERE name = ?', SCALAR_ACCOUNT_MIGRATION)).length) {
+    if (!sqlRows(this.sql.exec('SELECT name FROM account_migrations WHERE name = ?', SCALAR_ACCOUNT_MIGRATION)).length) {
       this.sql.exec(MIGRATE_ACCOUNT_SCALARS_SQL);
       this.sql.exec('INSERT INTO account_migrations (name) VALUES (?)', SCALAR_ACCOUNT_MIGRATION);
     }
   }
 
   list(): RawMusicAccount[] {
-    return rows(this.sql.exec(`
+    return sqlRows(this.sql.exec(`
       SELECT id, platform, name, cookie, api_access_key, stateless, use_luoxue, audio_source_priority, lx_source, deviceId AS device_id, device_state
       FROM accounts ORDER BY id ASC
     `)).map(rowToAccount);
@@ -51,7 +51,7 @@ export class DurableObjectAccountStore implements AccountStore {
   }
 
   update(apiAccessKey: string, changes: Partial<RawMusicAccount>): void {
-    const row = rows(this.sql.exec(`
+    const row = sqlRows(this.sql.exec(`
       SELECT id, platform, name, cookie, api_access_key, stateless, use_luoxue, audio_source_priority, lx_source, deviceId AS device_id, device_state
       FROM accounts WHERE api_access_key = ? ORDER BY id ASC LIMIT 1
     `, apiAccessKey))[0];

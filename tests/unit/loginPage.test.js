@@ -3,12 +3,15 @@ const path = require('node:path')
 const vm = require('node:vm')
 
 // Minimal DOM for executing the real page event handlers without sending SMS.
-function page({ adminManagementEnabled = false } = {}) {
+function page({ adminManagementEnabled = false, propertiesEnabled = false, pathname = '/login' } = {}) {
   const elements = new Map()
   function element(id, dataset = {}) {
     if (elements.has(id)) return elements.get(id)
+    let currentId = id
     const classes = new Set()
     const el = {
+      get id() { return currentId },
+      set id(next) { currentId = next; if (next) elements.set(next, el) },
       open: false, focus() {},
       showModal() { this.open = true }, close() { this.open = false; this.handlers.close?.() },
       remove() { elements.delete(id) },
@@ -37,18 +40,21 @@ function page({ adminManagementEnabled = false } = {}) {
   }
   const fetch = jest.fn(async url => {
     if (url === '/login/api/cancel') return { ok: true, json: async () => ({ code: 200, data: null }) }
-    if (url === '/app/api/status') return { ok: true, json: async () => ({ code: 200, data: { adminManagementEnabled } }) }
+    if (url === '/app/api/status') return { ok: true, json: async () => ({ code: 200, data: { adminManagementEnabled, propertiesEnabled } }) }
     if (url === '/app/api/origin-qr' || url === '/login/api/start') return { ok: true, json: async () => ({ code: 200, data: { platform: 'qq', token: 'qr-token', qrImage: 'data:image/png;base64,test' } }) }
     throw new Error('Unexpected request')
   })
+  const windowHandlers = {}
+  const history = { pushState: jest.fn(), replaceState: jest.fn() }
+  const location = { pathname, hash: '' }
   vm.runInNewContext(fs.readFileSync(path.join(process.cwd(), 'public/app.js'), 'utf8'), {
-    document, fetch, window: { addEventListener() {}, location: { origin: 'https://example.com' } }, location: { pathname: '/login' },
-    history: { pushState() {}, replaceState() {} }, setTimeout: jest.fn(), clearTimeout: jest.fn(),
+    document, fetch, window: { addEventListener(name, cb) { windowHandlers[name] = cb }, location: { origin: 'https://example.com' } }, location,
+    history, setTimeout: jest.fn(), clearTimeout: jest.fn(),
     Date, URL,
   })
   element('phone-number').value = '13800000000'
   element('phone-country').value = '86'
-  return { element, fetch }
+  return { element, fetch, history, location, windowHandlers }
 }
 
 test('QQ CAPTCHA is embedded, allows immediate resend with same token, and clears after success', async () => {
@@ -331,4 +337,93 @@ test('relogin displays and locks the saved concept edition', async () => {
   expect(element('kugou-edition').disabled).toBe(true);
   const qr = fetch.mock.calls.filter(([url]) => url === '/login/api/start').at(-1);
   expect(JSON.parse(qr[1].body)).toMatchObject({ mode: 'update', kugouEdition: 'lite', api_access_key: 'key' });
+});
+
+test('admin settings page loads properties, edits allow_download and lx_source_urls, and omits read-only items on Cloudflare', async () => {
+  const html = fs.readFileSync(path.join(process.cwd(), 'public/index.html'), 'utf8');
+  expect(html).not.toContain('id="mobile-nav-settings"');
+  expect(html).not.toContain('id="reload-properties"');
+  expect(html).toMatch(/<button id="save-properties"[^>]*disabled/);
+
+  const ui = page({ adminManagementEnabled: true, propertiesEnabled: true, pathname: '/settings' });
+  await new Promise(setImmediate);
+  // Visiting /settings while logged out prompts for admin password immediately
+  expect(ui.element('admin-dialog').open).toBe(true);
+  expect(ui.element('nav-settings').classList.contains('hidden')).toBe(true);
+  expect(ui.element('mobile-settings-entry').classList.contains('hidden')).toBe(true);
+
+  let serverProperties = [
+    { key: 'allow_download', label: '允许离线下载', value: 'false', description: '允许下载', type: 'boolean', editable: true },
+    { key: 'lx_source_urls', label: '全局洛雪源', value: 'https://source.test/one.js', description: '洛雪源', type: 'url_list', editable: true }
+  ];
+  ui.fetch.mockImplementation(async (url, options = {}) => {
+    if (url === '/app/api/accounts') return { ok: true, json: async () => ({ code: 200, data: [] }) };
+    if (url === '/app/api/properties' && (!options.method || options.method === 'GET')) {
+      return { ok: true, json: async () => ({ code: 200, data: serverProperties }) };
+    }
+    if (url === '/app/api/properties' && options.method === 'PUT') {
+      const body = JSON.parse(options.body);
+      serverProperties = serverProperties.map((item) => (
+        item.key in body.properties ? { ...item, value: body.properties[item.key] } : item
+      ));
+      return { ok: true, json: async () => ({ code: 200, data: serverProperties }) };
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  });
+
+  ui.element('admin-password').value = 'admin-secret';
+  await ui.element('admin-form').handlers.submit({ preventDefault() {} });
+  await new Promise(setImmediate);
+
+  // Entering from /settings does not push a duplicate /settings history entry
+  expect(ui.history.pushState).not.toHaveBeenCalledWith({}, '', '/settings');
+  expect(ui.element('nav-settings').classList.contains('hidden')).toBe(false);
+  expect(ui.element('mobile-settings-entry').classList.contains('hidden')).toBe(false);
+  expect(ui.element('settings-page').classList.contains('hidden')).toBe(false);
+  expect(ui.element('property-input-allow_download').checked).toBe(false);
+  expect(ui.element('property-sources-lx_source_urls').children[0].children[0].value).toBe('https://source.test/one.js');
+
+  ui.element('property-input-allow_download').checked = true;
+  ui.element('property-add-lx_source_urls').handlers.click();
+  ui.element('property-sources-lx_source_urls').children[1].children[0].value = 'https://source.test/two.js';
+  await ui.element('save-properties').handlers.click();
+
+  const [, saveOptions] = ui.fetch.mock.calls.find(([url, opts]) => url === '/app/api/properties' && opts?.method === 'PUT');
+  expect(saveOptions.headers.Authorization).toBe('Bearer admin-secret');
+  expect(JSON.parse(saveOptions.body)).toEqual({
+    properties: {
+      allow_download: 'true',
+      lx_source_urls: 'https://source.test/one.js\nhttps://source.test/two.js'
+    }
+  });
+  expect(ui.element('properties-message').textContent).toContain('配置已保存');
+
+  // Cloudflare read-only mode for lx_source_urls
+  serverProperties = [
+    { key: 'allow_download', label: '允许离线下载', value: 'true', description: '允许下载', type: 'boolean', editable: true },
+    { key: 'lx_source_urls', label: '全局洛雪源', value: '', description: '洛雪源', type: 'url_list', editable: false, disabledReason: 'Cloudflare 端仅支持构建时通过 CF_LX_SOURCE_URL 打包' }
+  ];
+  ui.element('nav-settings').handlers.click();
+  await new Promise(setImmediate);
+  expect(ui.element('property-disabled-lx_source_urls').textContent).toContain('CF_LX_SOURCE_URL');
+  expect(ui.element('property-sources-lx_source_urls').children[0].children[0].disabled).toBe(true);
+  ui.element('property-input-allow_download').checked = false;
+  await ui.element('save-properties').handlers.click();
+  const [, cfSaveOptions] = ui.fetch.mock.calls.filter(([url, opts]) => url === '/app/api/properties' && opts?.method === 'PUT').at(-1);
+  expect(JSON.parse(cfSaveOptions.body)).toEqual({ properties: { allow_download: 'false' } });
+
+  // Exiting admin mode leaves settings page, disables save button, and hides settings nav
+  ui.element('admin-mode').handlers.click();
+  expect(ui.element('nav-settings').classList.contains('hidden')).toBe(true);
+  expect(ui.element('mobile-settings-entry').classList.contains('hidden')).toBe(true);
+  expect(ui.element('save-properties').disabled).toBe(true);
+  expect(ui.element('settings-page').classList.contains('hidden')).toBe(true);
+  expect(ui.element('login-page').classList.contains('hidden')).toBe(false);
+
+  // Browser Back (popstate) to /settings while logged out prompts modal, and canceling normalizes URL to /login
+  ui.location.pathname = '/settings';
+  ui.windowHandlers.popstate();
+  expect(ui.element('admin-dialog').open).toBe(true);
+  ui.element('admin-cancel').handlers.click();
+  expect(ui.history.replaceState).toHaveBeenCalledWith({}, '', '/login');
 });

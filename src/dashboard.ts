@@ -4,7 +4,9 @@ import { kugouEdition } from './kugouState';
 import os from 'node:os';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { deleteAccount } from './accounts';
-import type { AccountStore } from './storage';
+import { BadRequestError } from './errors';
+import type { AccountStore, PropertyStore } from './storage';
+import { buildPropertyViews, normalizePropertyUpdates } from './storage/sqlitePropertySchema';
 import type { Request, Response, Router } from 'express';
 import express from 'express';
 import type { AccountSessionRegistry } from './accounts';
@@ -85,7 +87,9 @@ export function createDashboardRouter(options: {
   edgeone?: boolean;
   adminManagementPassword?: string;
   accountStore?: AccountStore;
+  propertyStore?: PropertyStore;
   onAccountsChanged?: () => void;
+  onPropertiesChanged?: () => void;
 } = {}): Router {
   const router = express.Router();
 
@@ -152,6 +156,48 @@ export function createDashboardRouter(options: {
     });
   });
 
+  router.get('/properties', authorize, (_req: Request, res: Response) => {
+    if (!options.propertyStore) {
+      res.status(404).json({ code: 404, message: '当前运行环境不支持配置管理', data: null });
+      return;
+    }
+    res.json({
+      code: 200,
+      data: buildPropertyViews(options.propertyStore.list(), { cloudflare: options.cloudflare })
+    });
+  });
+
+  router.put('/properties', authorize, (req: Request, res: Response, next) => {
+    if (!options.propertyStore) {
+      res.status(404).json({ code: 404, message: '当前运行环境不支持配置管理', data: null });
+      return;
+    }
+    try {
+      const body = req.body;
+      if (
+        !body || typeof body !== 'object' || Array.isArray(body)
+        || Object.keys(body).some((key) => key !== 'properties')
+        || !('properties' in body)
+      ) {
+        res.status(400).json({ code: 400, message: '请求体格式无效，请传入 properties 对象', data: null });
+        return;
+      }
+      const normalized = normalizePropertyUpdates(body.properties, { cloudflare: options.cloudflare });
+      options.propertyStore.update(normalized);
+      options.onPropertiesChanged?.();
+      res.json({
+        code: 200,
+        data: buildPropertyViews(options.propertyStore.list(), { cloudflare: options.cloudflare })
+      });
+    } catch (error) {
+      if (error instanceof BadRequestError) {
+        res.status(400).json({ code: 400, message: error.message, data: null });
+        return;
+      }
+      next(error);
+    }
+  });
+
   router.post('/origin-qr', async (req: Request, res: Response, next) => {
     try {
       const host = typeof req.body?.host === 'string' ? req.body.host.trim() : '';
@@ -206,6 +252,7 @@ export function createDashboardRouter(options: {
         data: {
           status: 'running',
           adminManagementEnabled: enabled,
+          propertiesEnabled: Boolean(options.propertyStore),
           runtime: options.cloudflare ? 'cloudflare' : options.edgeone ? 'edgeone' : desktop ? 'desktop' : 'node',
           accountLxSources: !options.cloudflare && !options.edgeone,
           port,

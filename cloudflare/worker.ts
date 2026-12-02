@@ -3,11 +3,12 @@ import { handleAsNodeRequest } from 'cloudflare:node';
 import { DurableObject } from 'cloudflare:workers';
 import { platformModules } from './generated/platform-modules.js';
 import { DurableObjectAccountStore } from './account-store';
+import { DurableObjectPropertyStore } from './property-store';
 import { CloudflareLxSourceManager } from './lx-manager';
 
 (globalThis as any).__wowPlatformModules__ = platformModules;
 
-const ASSET_PATHS = new Set(['/', '/login', '/app.js', '/styles.css']);
+const ASSET_PATHS = new Set(['/', '/login', '/settings', '/app.js', '/styles.css']);
 
 export interface Env {
   ADMIN_MANAGEMENT_PASSWORD?: string;
@@ -25,11 +26,16 @@ export class OriginDurableObject extends DurableObject<Env> {
     this.ready = ctx.blockConcurrencyWhile(async () => {
       const [{ createApp }] = await Promise.all([import('../src/app')]);
       const accountStore = new DurableObjectAccountStore(ctx.storage.sql as any);
+      const propertyStore = new DurableObjectPropertyStore(
+        ctx.storage.sql as any,
+        { ALLOW_DOWNLOAD: env.ALLOW_DOWNLOAD },
+        (callback) => ctx.storage.transactionSync(callback)
+      );
       const lxSourceManager = new CloudflareLxSourceManager();
       this.app = await createApp({
         adminManagementPassword: env.ADMIN_MANAGEMENT_PASSWORD ?? '',
-        allowDownload: env.ALLOW_DOWNLOAD === 'true',
         accountStore,
+        propertyStore,
         lxSourceManager,
         cloudflare: true,
         serveStatic: false,
@@ -66,7 +72,7 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if ((request.method === 'GET' || request.method === 'HEAD') && ASSET_PATHS.has(url.pathname)) {
-      const assetUrl = new URL(url.pathname === '/login' ? '/' : url.pathname, url);
+      const assetUrl = new URL(url.pathname === '/login' || url.pathname === '/settings' ? '/' : url.pathname, url);
       return env.ASSETS.fetch(new Request(assetUrl, request));
     }
     return env.ORIGIN.getByName('primary').fetch(request);

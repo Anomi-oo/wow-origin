@@ -101,6 +101,9 @@ describe('desktop dashboard', () => {
 
     expect(html).toContain('data-page="home"')
     expect(html).toContain('data-page="login"')
+    expect(html).toContain('data-page="settings"')
+    expect(html).toContain('id="settings-page"')
+    expect(html).toContain('id="properties-list"')
     expect(html).toMatch(/class="nav-item tauri-only" data-page="home"/)
     expect(html).toMatch(/id="home-page" class="page tauri-only"/)
     expect(html).toContain('id="address-select"')
@@ -124,7 +127,7 @@ describe('desktop dashboard', () => {
     expect(script).toContain("if (!isTauri() && page === 'home') page = 'login'")
     expect(script).toContain("$('address-select').addEventListener('change'")
     expect(script).toContain("addSourceInput(value = '')")
-    expect(script).toContain("history.replaceState({}, '', page === 'login' ? '#login' : '#home')")
+    expect(script).toContain("history.replaceState({}, '', page === 'settings' ? '#settings' : page === 'login' ? '#login' : '#home')")
     expect(script).not.toMatch(/location\.hash\s*=(?!=)/)
     expect(script).toContain('document.body.dataset.page = page')
     expect(script).toContain("accounts = await request('/app/api/accounts', { headers: adminHeaders() })")

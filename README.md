@@ -47,7 +47,7 @@ CF_LX_SOURCE_URL=https://example.com/source.js
 
 Cloudflare 版只支持一个全局洛雪源。脚本会在构建时下载并编译进 Worker；更新源后需要重新部署
 
-若要开启 Aduoer 离线下载，在 Worker 的运行时 Secret 中将 `ALLOW_DOWNLOAD` 设为 `true`。
+若要开启 Aduoer 离线下载，配置 `ADMIN_MANAGEMENT_PASSWORD` 后进入网页管理员模式，在「配置」页（`/settings`）开启 `allow_download` 即可实时生效。
 
 ### EdgeOne Makers
 
@@ -175,13 +175,12 @@ Aduoer 中填写同一地址，并使用页面生成的 Token
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `ADMIN_MANAGEMENT_PASSWORD` | 空 | 网页管理员密钥；Docker / Node 环境变量或 Cloudflare 运行时 Secret |
-| `ALLOW_DOWNLOAD` | `false` | 设为 `true` 允许 Aduoer 离线下载，通过 `/v1/status` 声明。Node、Docker、Cloudflare Worker 和 EdgeOne 使用运行时环境变量，rewrite 在 `npm run rewrite:build` 时读取 |
 | `PORT` | `3000` | 服务端口 |
 | `HOST` | `0.0.0.0` | 监听地址 |
 | `LOG_LEVEL` | `info` | 日志级别 |
 | `CORS_ALLOW_ORIGIN` | `*` | 允许访问的来源 |
-| `LX_SOURCE_URL` | 空 | Node、Docker、桌面版的主洛雪源 |
-| `LX_SOURCE_URL0`…`LX_SOURCE_URL9` | 空 | 备用洛雪源，按编号尝试 |
+| `ALLOW_DOWNLOAD` | `false` | 设为 `true` 允许 Aduoer 离线下载。Node、Docker、桌面版与 Cloudflare 已由数据库 `properties`（网页 `/settings`）接管，环境变量仅在首次建表时作为初始种子值；EdgeOne 使用运行时环境变量，rewrite 在 `npm run rewrite:build` 时读取 |
+| `LX_SOURCE_URL` / `LX_SOURCE_URL0`…`9` | 空 | Node、Docker、桌面版已由数据库 `properties` 的 `lx_source_urls`（网页 `/settings`）接管，环境变量仅在首次建表时作为初始种子值 |
 | `CF_LX_SOURCE_URL` | 空 | Cloudflare 构建时使用的全局洛雪源 |
 | `EDGEONE_LX_SOURCE_URL` | 空 | EdgeOne 构建时使用的全局洛雪源（也兼容 `CF_LX_SOURCE_URL`） |
 | `EDGEONE_BLOB_STORE` | `wow-origin` | EdgeOne Blob store 名称 |
@@ -189,9 +188,9 @@ Aduoer 中填写同一地址，并使用页面生成的 Token
 
 洛雪源仅用于音频获取（`/v1/track/url`）。自定义源会作为受信任代码运行，请勿配置未经审核的脚本。
 
-### 账号管理
+### 账号与配置管理
 
-配置 `ADMIN_MANAGEMENT_PASSWORD` 后，网页顶部导航右侧会显示“管理员模式”。输入密钥后可查看和管理全部账号，刷新或关闭页面后需重新验证；也可点击退出。未配置或值为空时无法进入。桌面版默认具有全部账号管理能力，无需管理员密码。
+配置 `ADMIN_MANAGEMENT_PASSWORD` 后，网页顶部导航右侧会显示“管理员模式”。输入密钥后可查看和管理全部账号，并在「配置」页（`/settings`）实时编辑数据库 `properties` 表中预注册的系统配置（如 `allow_download` 与 `lx_source_urls`）；刷新或关闭页面后需重新验证，也可点击退出。未配置或值为空时无法进入。桌面版默认具有全部账号与系统配置管理能力，无需管理员密码。
 
 Docker 在 `.env` 中填写此变量并重建容器（`docker compose up -d --force-recreate`）。Cloudflare 在 Worker 的 **Settings → Variables and Secrets** 中添加同名 Secret 并部署，或运行 `npx wrangler secret put ADMIN_MANAGEMENT_PASSWORD`。这是运行时密钥，不是洛雪源构建变量；本地 Wrangler 开发可写入 `.dev.vars`。
 

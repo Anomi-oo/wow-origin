@@ -1,6 +1,7 @@
 import { test, expect } from '@jest/globals';
 import { DatabaseSync } from 'node:sqlite';
 import { DurableObjectAccountStore } from '../../cloudflare/account-store';
+import { DurableObjectPropertyStore } from '../../cloudflare/property-store';
 
 test('Cloudflare deletion removes only the selected account from durable SQLite', () => {
   const database = new DatabaseSync(':memory:');
@@ -37,5 +38,43 @@ test('Cloudflare removes the legacy Kugou cache column while preserving accounts
   expect(new DurableObjectAccountStore(sql).list()[0]).toMatchObject({ platform: 'kugou', cookie: 'userid=1; token=new' });
   expect(store.list()[0]).not.toHaveProperty('kugouState');
   expect(store.list()[1]).toMatchObject({ platform: 'qq', api_access_key: 'qq' });
+  database.close();
+});
+
+test('Cloudflare DurableObjectPropertyStore seeds once from env and preserves database edits across restarts', () => {
+  const database = new DatabaseSync(':memory:');
+  const sql = { exec(query: string, ...bindings: any[]) {
+    if (query.includes('CREATE TABLE')) { database.exec(query); return []; }
+    return database.prepare(query).all(...bindings) as Record<string, unknown>[];
+  } };
+
+  const first = new DurableObjectPropertyStore(sql, { ALLOW_DOWNLOAD: 'true' });
+  expect(first.get('allow_download')).toBe('true');
+  expect(first.get('lx_source_urls')).toBe('');
+
+  first.update({ allow_download: 'false' });
+  expect(first.get('allow_download')).toBe('false');
+
+  // Subsequent restarts ignore env and keep stored values, while syncing outdated descriptions.
+  database.prepare('UPDATE properties SET description = ? WHERE key = ?').run('旧说明', 'allow_download');
+  const reopened = new DurableObjectPropertyStore(sql, { ALLOW_DOWNLOAD: 'true' });
+  expect(reopened.get('allow_download')).toBe('false');
+  expect(reopened.list().find(item => item.key === 'allow_download')?.description).not.toBe('旧说明');
+  expect(() => reopened.update({ unknown_key: '1' } as any)).toThrow('未注册');
+
+  // Verify transactionSync wraps multi-key updates atomically (rolls back on mid-flight error).
+  const transactional = new DurableObjectPropertyStore(sql, {}, (callback) => {
+    database.exec('BEGIN IMMEDIATE');
+    try {
+      const out = callback();
+      database.exec('COMMIT');
+      return out;
+    } catch (error) {
+      database.exec('ROLLBACK');
+      throw error;
+    }
+  });
+  expect(() => transactional.update({ allow_download: 'true', bad_key: '1' } as any)).toThrow('未注册');
+  expect(transactional.get('allow_download')).toBe('false');
   database.close();
 });

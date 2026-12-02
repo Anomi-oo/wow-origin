@@ -8,8 +8,9 @@ import { preloadData } from './onload';
 import { APIError, MissingCookieError } from './errors';
 import { runWithAccountContext } from '../core/RequestContext';
 import { AccountSessionRegistry, extractAuthorizationToken, loadAccountSessions } from './accounts';
-import type { AccountStore } from './storage';
-import { createLoginRouter } from './login';
+import type { AccountStore, PropertyStore } from './storage';
+import { readAllowDownload, readGlobalLxSourceUrls } from './storage/sqlitePropertySchema';
+import { createLoginRouter, sendLoginPage } from './login';
 import { createDashboardRouter } from './dashboard';
 import type { LoginStateStores } from './loginState';
 import { createLoginRefreshScheduler, ensureQQLoginFresh, clearAccountLoginRefresh } from './loginRefresh';
@@ -37,12 +38,14 @@ class MultiPlatformServer {
   private accountSessions: AccountSessionRegistry = { sessions: [], byAccessKey: new Map() };
   private readonly lxSourceManager: AppLxSourceManager;
   private readonly accountStore: AccountStore;
+  private readonly propertyStore?: PropertyStore;
   private readonly cloudflare: boolean;
   private readonly edgeone: boolean;
   private readonly serveStatic: boolean;
   private readonly preload: boolean;
   private readonly adminManagementPassword: string;
-  private readonly allowDownload: boolean;
+  private readonly staticAllowDownload?: boolean;
+  private readonly fallbackAllowDownload: boolean;
   private readonly loginStateStores?: LoginStateStores;
   private readonly loginPageHtml?: string;
   private readonly onRoutes?: (app: Express) => void;
@@ -52,12 +55,19 @@ class MultiPlatformServer {
 
   constructor(options: CreateAppOptions = {}) {
     this.adminManagementPassword = options.adminManagementPassword ?? process.env.ADMIN_MANAGEMENT_PASSWORD ?? '';
-    this.allowDownload = options.allowDownload ?? process.env.ALLOW_DOWNLOAD === 'true';
+    this.staticAllowDownload = options.allowDownload;
+    this.fallbackAllowDownload = process.env.ALLOW_DOWNLOAD === 'true';
     this.logger = new Logger({ component: 'server' });
-    this.accountStore = options.accountStore ?? loadLocalAccountStore();
-    this.lxSourceManager = options.lxSourceManager ?? loadLocalLxSourceManager();
     this.cloudflare = options.cloudflare === true;
     this.edgeone = options.edgeone === true;
+    this.accountStore = options.accountStore ?? loadLocalAccountStore();
+    this.propertyStore = options.propertyStore === null || this.edgeone
+      ? undefined
+      : options.propertyStore ?? createPropertyStoreFromAccountStore(this.accountStore);
+    const initialGlobalLxUrls = this.propertyStore && !this.cloudflare
+      ? readGlobalLxSourceUrls(this.propertyStore)
+      : undefined;
+    this.lxSourceManager = options.lxSourceManager ?? loadLocalLxSourceManager(initialGlobalLxUrls);
     this.loginStateStores = options.loginStateStores;
     this.loginPageHtml = options.loginPageHtml;
     this.onRoutes = options.onRoutes;
@@ -217,8 +227,13 @@ class MultiPlatformServer {
       edgeone: this.edgeone,
       adminManagementPassword: this.adminManagementPassword,
       accountStore: this.accountStore,
-      onAccountsChanged: () => this.reconcileLxSources()
+      propertyStore: this.propertyStore,
+      onAccountsChanged: () => this.reconcileLxSources(),
+      onPropertiesChanged: () => this.reconcileGlobalLxSources()
     }));
+    if (this.propertyStore) {
+      this.app!.get('/settings', sendLoginPage(this.loginPageHtml));
+    }
     this.app!.use('/login', createLoginRouter({
       registry: this.accountSessions,
       platformFactory,
@@ -339,7 +354,7 @@ class MultiPlatformServer {
       }
     });
     this.app!.use(createWowRouter({
-      resolveContext: createWowContextResolver(this.accountSessions, this.lxSourceManager, this.allowDownload),
+      resolveContext: createWowContextResolver(this.accountSessions, this.lxSourceManager, () => this.resolveAllowDownload()),
       onError: (error, request) => {
         if (error instanceof MissingCookieError) return;
         this.logger.error('Wow v1 request failed', error, { url: request.url });
@@ -375,6 +390,19 @@ class MultiPlatformServer {
       }
       res.status(500).json(Result.error('Internal server error', 500));
     });
+  }
+
+  private resolveAllowDownload(): boolean {
+    if (this.staticAllowDownload !== undefined) return this.staticAllowDownload;
+    if (this.propertyStore) {
+      return readAllowDownload(this.propertyStore);
+    }
+    return this.fallbackAllowDownload;
+  }
+
+  private reconcileGlobalLxSources(): void {
+    if (!this.propertyStore || this.cloudflare) return;
+    this.lxSourceManager.setGlobalSources?.(readGlobalLxSourceUrls(this.propertyStore));
   }
 
   private reconcileLxSources(): void {
@@ -515,6 +543,7 @@ export interface CreateAppOptions {
   adminManagementPassword?: string;
   allowDownload?: boolean;
   accountStore?: AccountStore;
+  propertyStore?: PropertyStore | null;
   lxSourceManager?: AppLxSourceManager;
   cloudflare?: boolean;
   edgeone?: boolean;
@@ -528,6 +557,14 @@ export interface CreateAppOptions {
 
 export interface AppLxSourceManager extends LxTrackUrlResolver, LxSourceLifecycle {
   reconcileAccountSources(sourceGroups: readonly (readonly string[])[]): void;
+  setGlobalSources?(urls: readonly string[]): void;
+}
+
+function createPropertyStoreFromAccountStore(accountStore: AccountStore): PropertyStore | undefined {
+  const candidate = accountStore as AccountStore & { createPropertyStore?: () => PropertyStore };
+  return typeof candidate.createPropertyStore === 'function'
+    ? candidate.createPropertyStore()
+    : undefined;
 }
 
 function loadLocalAccountStore(): AccountStore {
@@ -535,9 +572,9 @@ function loadLocalAccountStore(): AccountStore {
   return localRequire('./storage').createLocalAccountStore();
 }
 
-function loadLocalLxSourceManager(): AppLxSourceManager {
+function loadLocalLxSourceManager(globalUrls?: readonly string[]): AppLxSourceManager {
   const localRequire = require;
-  return localRequire('./lx-resource').createLxSourceManager();
+  return localRequire('./lx-resource').createLxSourceManager(globalUrls);
 }
 
 export async function createApp(options: CreateAppOptions = {}): Promise<Express> {
