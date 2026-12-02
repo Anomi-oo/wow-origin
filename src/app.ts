@@ -56,7 +56,7 @@ class MultiPlatformServer {
   constructor(options: CreateAppOptions = {}) {
     this.adminManagementPassword = options.adminManagementPassword ?? process.env.ADMIN_MANAGEMENT_PASSWORD ?? '';
     this.staticAllowDownload = options.allowDownload;
-    this.fallbackAllowDownload = process.env.ALLOW_DOWNLOAD === 'true';
+    this.fallbackAllowDownload = process.env.ALLOW_DOWNLOAD !== 'false';
     this.logger = new Logger({ component: 'server' });
     this.cloudflare = options.cloudflare === true;
     this.edgeone = options.edgeone === true;

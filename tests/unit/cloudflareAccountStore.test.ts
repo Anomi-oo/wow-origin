@@ -48,7 +48,7 @@ test('Cloudflare DurableObjectPropertyStore seeds once from env and preserves da
     return database.prepare(query).all(...bindings) as Record<string, unknown>[];
   } };
 
-  const first = new DurableObjectPropertyStore(sql, { ALLOW_DOWNLOAD: 'true' });
+  const first = new DurableObjectPropertyStore(sql);
   expect(first.get('allow_download')).toBe('true');
   expect(first.get('lx_source_urls')).toBe('');
 

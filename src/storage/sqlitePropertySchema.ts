@@ -135,9 +135,9 @@ export const PROPERTY_DEFINITIONS: readonly PropertyDefinition[] = [
     label: '允许离线下载',
     description: '开启后允许 Aduoer 客户端离线缓存歌曲，在线播放不受影响。',
     type: 'boolean',
-    defaultValue: 'false',
+    defaultValue: 'true',
     seedValue(env) {
-      return env.ALLOW_DOWNLOAD === 'true' ? 'true' : 'false';
+      return env.ALLOW_DOWNLOAD === 'false' ? 'false' : 'true';
     },
     normalize(raw) {
       return normalizeBooleanProperty('allow_download', raw);
@@ -203,7 +203,8 @@ export function orderStoredProperties(rows: readonly StoredPropertyRow[]): Store
 }
 
 export function readAllowDownload(store: PropertyValueReader): boolean {
-  return store.get('allow_download') === 'true';
+  const value = store.get('allow_download');
+  return value === undefined ? true : value === 'true';
 }
 
 export function readGlobalLxSourceUrls(store: PropertyValueReader): string[] {

@@ -126,7 +126,7 @@ export function createAdapter(
 export function createWowContextResolver(
   registry: AccountSessionRegistry,
   lxTrackUrlResolver?: LxTrackUrlResolver,
-  allowDownload: boolean | (() => boolean) = false
+  allowDownload: boolean | (() => boolean) = true
 ): ResolveWowContext {
   return async ({ authorization, request }) => {
     const token = extractAuthorizationToken(authorization);

@@ -106,7 +106,7 @@ export async function dispatchWowRoute(
       qualityMap: getQualityOptions(account.platform),
       accountName: account.name,
       stateless: account.stateless,
-      allowDownload: process.env.ALLOW_DOWNLOAD === 'true'
+      allowDownload: process.env.ALLOW_DOWNLOAD !== 'false'
     }, requestLike(request));
 
     const favoriteChanges: Partial<ProxyAccount> = {};

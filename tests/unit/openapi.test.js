@@ -26,7 +26,7 @@ describe('OpenAPI documentation', () => {
     else process.env.ALLOW_DOWNLOAD = originalAllowDownload
   })
 
-  test.each([[undefined, false], ['false', false], ['TRUE', false], ['true', true]])(
+  test.each([[undefined, true], ['false', false], ['FALSE', true], ['true', true]])(
     'ALLOW_DOWNLOAD=%s 声明下载权限 %s', async (environmentValue, expected) => {
       if (environmentValue === undefined) delete process.env.ALLOW_DOWNLOAD
       else process.env.ALLOW_DOWNLOAD = environmentValue

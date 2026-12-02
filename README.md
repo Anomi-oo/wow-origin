@@ -47,7 +47,7 @@ CF_LX_SOURCE_URL=https://example.com/source.js
 
 Cloudflare 版只支持一个全局洛雪源。脚本会在构建时下载并编译进 Worker；更新源后需要重新部署
 
-若要开启 Aduoer 离线下载，配置 `ADMIN_MANAGEMENT_PASSWORD` 后进入网页管理员模式，在「配置」页（`/settings`）开启 `allow_download` 即可实时生效。
+默认开启 Aduoer 离线下载；如需调整，配置 `ADMIN_MANAGEMENT_PASSWORD` 后进入网页管理员模式，在「配置」页（`/settings`）修改 `allow_download` 即可实时生效。
 
 ### EdgeOne Makers
 
@@ -179,7 +179,7 @@ Aduoer 中填写同一地址，并使用页面生成的 Token
 | `HOST` | `0.0.0.0` | 监听地址 |
 | `LOG_LEVEL` | `info` | 日志级别 |
 | `CORS_ALLOW_ORIGIN` | `*` | 允许访问的来源 |
-| `ALLOW_DOWNLOAD` | `false` | 设为 `true` 允许 Aduoer 离线下载。Node、Docker、桌面版与 Cloudflare 已由数据库 `properties`（网页 `/settings`）接管，环境变量仅在首次建表时作为初始种子值；EdgeOne 使用运行时环境变量，rewrite 在 `npm run rewrite:build` 时读取 |
+| `ALLOW_DOWNLOAD` | `true` | 是否允许 Aduoer 离线下载（设为 `false` 关闭）。Node、Docker、桌面版与 Cloudflare 已由数据库 `properties`（网页 `/settings`，默认开启）接管，环境变量仅在首次建表时作为初始种子值；EdgeOne 使用运行时环境变量，rewrite 在 `npm run rewrite:build` 时读取 |
 | `LX_SOURCE_URL` / `LX_SOURCE_URL0`…`9` | 空 | Node、Docker、桌面版已由数据库 `properties` 的 `lx_source_urls`（网页 `/settings`）接管，环境变量仅在首次建表时作为初始种子值 |
 | `CF_LX_SOURCE_URL` | 空 | Cloudflare 构建时使用的全局洛雪源 |
 | `EDGEONE_LX_SOURCE_URL` | 空 | EdgeOne 构建时使用的全局洛雪源（也兼容 `CF_LX_SOURCE_URL`） |

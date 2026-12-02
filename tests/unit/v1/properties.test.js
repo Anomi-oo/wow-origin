@@ -32,19 +32,19 @@ describe('SQLite properties store & admin API', () => {
     const workDir = makeWorkDir()
     try {
       const store = createLocalPropertyStore(workDir, {
-        ALLOW_DOWNLOAD: 'true',
+        ALLOW_DOWNLOAD: 'false',
         LX_SOURCE_URL: 'https://source.test/primary.js',
         LX_SOURCE_URL0: 'https://source.test/primary.js',
         LX_SOURCE_URL1: 'ftp://invalid.test/bad.js',
         LX_SOURCE_URL2: 'https://source.test/backup.js'
       })
 
-      expect(store.get('allow_download')).toBe('true')
+      expect(store.get('allow_download')).toBe('false')
       expect(store.get('lx_source_urls')).toBe('https://source.test/primary.js\nhttps://source.test/backup.js')
       expect(store.list().map(item => item.key)).toEqual(['allow_download', 'lx_source_urls'])
 
       store.update({
-        allow_download: 'false',
+        allow_download: 'true',
         lx_source_urls: 'https://source.test/custom.js'
       })
       store.close()
@@ -56,10 +56,10 @@ describe('SQLite properties store & admin API', () => {
       db.close()
 
       const reopened = createLocalPropertyStore(workDir, {
-        ALLOW_DOWNLOAD: 'true',
+        ALLOW_DOWNLOAD: 'false',
         LX_SOURCE_URL: 'https://source.test/override.js'
       })
-      expect(reopened.get('allow_download')).toBe('false')
+      expect(reopened.get('allow_download')).toBe('true')
       expect(reopened.get('lx_source_urls')).toBe('https://source.test/custom.js')
       expect(reopened.get('rogue_key')).toBeUndefined()
       expect(reopened.list().map(item => item.key)).toEqual(['allow_download', 'lx_source_urls'])
@@ -104,20 +104,20 @@ describe('SQLite properties store & admin API', () => {
       const initial = await request(app).get('/app/api/properties').set('Authorization', 'Bearer secret').expect(200)
       expect(initial.headers['cache-control']).toBe('no-store')
       expect(initial.body.data).toEqual([
-        expect.objectContaining({ key: 'allow_download', value: 'false', type: 'boolean', editable: true }),
+        expect.objectContaining({ key: 'allow_download', value: 'true', type: 'boolean', editable: true }),
         expect.objectContaining({ key: 'lx_source_urls', value: '', type: 'url_list', editable: true })
       ])
 
       // 非白名单 key、裸对象、空对象、非法布尔值、非法 URL、超 10 条 URL 均拒绝且不污染已有数据
       for (const badPayload of [
         {},
-        { allow_download: 'true' },
+        { allow_download: 'false' },
         { properties: {}, extra: 1 },
         { properties: {} },
         { properties: { unknown_key: 'true' } },
-        { properties: { allow_download: 'true', extra_key: '1' } },
+        { properties: { allow_download: 'false', extra_key: '1' } },
         { properties: { allow_download: 'yes' } },
-        { properties: { allow_download: 'true', lx_source_urls: 'javascript:alert(1)' } },
+        { properties: { allow_download: 'false', lx_source_urls: 'javascript:alert(1)' } },
         { properties: { lx_source_urls: Array.from({ length: 11 }, (_, index) => `https://source.test/${index}.js`).join('\n') } }
       ]) {
         await request(app)
@@ -126,7 +126,7 @@ describe('SQLite properties store & admin API', () => {
           .send(badPayload)
           .expect(400)
       }
-      expect(propertyStore.get('allow_download')).toBe('false')
+      expect(propertyStore.get('allow_download')).toBe('true')
       expect(onPropertiesChanged).not.toHaveBeenCalled()
 
       // 合法保存：自动去重并触发实时回调
@@ -135,14 +135,14 @@ describe('SQLite properties store & admin API', () => {
         .set('Authorization', 'Bearer secret')
         .send({
           properties: {
-            allow_download: 'true',
+            allow_download: 'false',
             lx_source_urls: ['https://source.test/a.js', 'https://source.test/a.js', 'https://source.test/b.js'].join('\n')
           }
         })
         .expect(200)
       expect(onPropertiesChanged).toHaveBeenCalledTimes(1)
       expect(saved.body.data).toEqual([
-        expect.objectContaining({ key: 'allow_download', value: 'true' }),
+        expect.objectContaining({ key: 'allow_download', value: 'false' }),
         expect.objectContaining({ key: 'lx_source_urls', value: 'https://source.test/a.js\nhttps://source.test/b.js' })
       ])
 
@@ -244,21 +244,21 @@ describe('SQLite properties store & admin API', () => {
       expect(settingsPage.text).toContain('id="settings-page"')
 
       const before = await request(app).get('/v1/status').set('Authorization', 'Bearer music-token').expect(200)
-      expect(before.body.data.allowDownload).toBe(false)
+      expect(before.body.data.allowDownload).toBe(true)
 
       await request(app)
         .put('/app/api/properties')
         .set('Authorization', 'Bearer admin-password')
         .send({
           properties: {
-            allow_download: 'true',
+            allow_download: 'false',
             lx_source_urls: 'https://source.test/live.js'
           }
         })
         .expect(200)
 
       const after = await request(app).get('/v1/status').set('Authorization', 'Bearer music-token').expect(200)
-      expect(after.body.data.allowDownload).toBe(true)
+      expect(after.body.data.allowDownload).toBe(false)
       expect(setGlobalSources).toHaveBeenCalledWith(['https://source.test/live.js'])
 
       // EdgeOne 模式下不暴露 /settings 路由
@@ -313,9 +313,10 @@ describe('SQLite properties store & admin API', () => {
       let flakyAttempts = 0
       const flakyUrl = 'https://source.test/flaky.js'
       scripts[flakyUrl] = scripts['https://source.test/one.js']
+      const retryWorkDir = makeWorkDir()
       const retryManager = new LxSourceManager({
         configs: createLxSourceConfigs([flakyUrl]),
-        workDir: makeWorkDir(),
+        workDir: retryWorkDir,
         downloadSource: async (url) => {
           flakyAttempts += 1
           if (flakyAttempts === 1) throw new Error('temporary network failure')
@@ -335,6 +336,7 @@ describe('SQLite properties store & admin API', () => {
         expect((await retryManager.resolveTrackUrl('netease', '100', 'exhigh'))?.url).toBe('https://audio.test/one.mp3')
       } finally {
         await retryManager.stop()
+        fs.rmSync(retryWorkDir, { recursive: true, force: true })
       }
     } finally {
       await manager.stop()
