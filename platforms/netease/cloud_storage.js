@@ -43,7 +43,7 @@ class CloudStorage {
     const response = await userCloud({
       ...query,
       limit,
-      offset: 0
+      offset: metadataOnly ? 0 : Math.max(0, Number.parseInt(query.offset, 10) || 0)
     }, request)
 
     if (!response || response.code !== 200 || !Array.isArray(response.data)) {

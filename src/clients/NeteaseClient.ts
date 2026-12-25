@@ -1,11 +1,20 @@
-import type { Album, AlbumDetail, AlbumPage, Artist, ArtistDetail, ArtistPage, Playlist, PlaylistCategory, PlaylistDetail, PlaylistPage, SearchSuggest, ToplistGroup, Track, TrackLyrics, TrackPage, TrackUrl, UserProfile } from 'aduoer-wow-sdk';
+import type { Album, AlbumDetail, AlbumPage, Artist, ArtistDetail, ArtistPage, Playlist, PlaylistCategory, PlaylistDetail, PlaylistDetailPage, PlaylistPage, SearchSuggest, ToplistGroup, Track, TrackLyrics, TrackPage, TrackUrl, UserProfile } from 'aduoer-wow-sdk';
 import { mapAlbum, mapAlbumDetail, mapArtist, mapArtistDetail, mapPlaylist, mapSearchSuggest, mapTrack, mapTrackLyrics, mapTrackUrl, mapUserDetail } from '../mappers/netease';
 import { MusicClientBase } from './MusicClientBase';
 import { APIError, BadRequestError, NotFoundError, UnplayableError, UpstreamError } from '../errors';
 import { getNeteasePlaylistCategoryMap } from '../playlistCategories';
 import { resolveTrackUrlWithFallback } from '../trackUrl';
+import { PlaylistSnapshotCache } from '../playlistSnapshotCache';
 
 const NETEASE_NO_LYRICS_PLACEHOLDER = '[00:00.00]暂无歌词';
+/** song/detail 单次最多 1000 首，云盘每页也按此读取。 */
+const NETEASE_SONG_DETAIL_BATCH = 1000;
+const NETEASE_SONG_DETAIL_MIN_BATCH = 100;
+/** 实测 4 路并发明显快于串行，且未触发网易云限流。 */
+const NETEASE_SONG_DETAIL_CONCURRENCY = 4;
+/** App 按页读完整个歌单约需数十秒，快照保留 5 分钟即可覆盖一次完整读取。 */
+const playlistSnapshots = new PlaylistSnapshotCache<{ playlist: any; ids: string[] }>(5 * 60 * 1000, 200);
+const likedPlaylistIds = new PlaylistSnapshotCache<string>(5 * 60 * 1000, 200);
 
 export class NeteaseClient extends MusicClientBase {
   private readonly musicU: string;
@@ -127,15 +136,108 @@ export class NeteaseClient extends MusicClientBase {
     return { items, offset, limit, hasMore: items.length === limit };
   }
 
-  async getPlaylistDetail(id: string, trackLimit: number = -1): Promise<PlaylistDetail> {
-    const raw = await this.call('playlist_detail', { id, n: trackLimit === -1 ? 1000 : trackLimit });
-    const playlist = raw.playlist;
-    if (!playlist) {
+  /** 写操作结束后（含失败）丢弃受影响的快照；未指定歌单时清空本账号全部快照（红心歌单变化）。 */
+  private async afterWrite<T>(playlistId: string | undefined, write: () => Promise<T>): Promise<T> {
+    try {
+      return await write();
+    } finally {
+      if (playlistId) {
+        playlistSnapshots.delete(this.musicU, playlistId);
+      } else {
+        playlistSnapshots.clearScope(this.musicU);
+        likedPlaylistIds.clearScope(this.musicU);
+      }
+    }
+  }
+
+  private async fetchPlaylist(id: string, query: Record<string, any>): Promise<any> {
+    const raw = await this.call('playlist_detail', { id, ...query });
+    if (!raw.playlist) {
       throw new NotFoundError('Playlist not found');
     }
-    const tracks = trackLimit !== 0 ? (playlist.tracks || []).slice(0, trackLimit === -1 ? 1000 : trackLimit).map((item: any) => this.withFavoriteTrack(mapTrack(item))) : [];
-    return this.playlistFavorites.apply({ ...mapPlaylist(playlist), tracks },
+    return raw.playlist;
+  }
+
+  /** 普通歌单的 trackIds 是完整顺序；云盘歌单没有 trackIds，按 offset 分页。 */
+  private playlistTrackIds(playlist: any): string[] | undefined {
+    return Array.isArray(playlist.trackIds) ? playlist.trackIds.map((item: any) => String(item.id)) : undefined;
+  }
+
+  /**
+   * 按 ids 顺序返回歌曲，已知歌曲直接复用，其余调用 song/detail 补齐。
+   * 上游耗时随单次歌曲数增长，因此把缺失的 id 拆成最多 4 路并发的批次（每批 100～1000 首）。
+   * 上游偶发漏掉个别歌曲，重查同一批时又能返回，因此对缺失的 id 再请求一次。
+   */
+  private async tracksForIds(ids: string[], known: any[] = []): Promise<any[]> {
+    const byId = new Map<string, any>(known.map((track: any) => [String(track.id), track]));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const missing = ids.filter((id) => !byId.has(id));
+      if (!missing.length) break;
+      const size = Math.min(NETEASE_SONG_DETAIL_BATCH, Math.max(NETEASE_SONG_DETAIL_MIN_BATCH, Math.ceil(missing.length / NETEASE_SONG_DETAIL_CONCURRENCY)));
+      const batches: string[][] = [];
+      for (let index = 0; index < missing.length; index += size) batches.push(missing.slice(index, index + size));
+      let next = 0;
+      const worker = async () => {
+        while (next < batches.length) {
+          const batch = batches[next++];
+          const raw = await this.call('song_detail', { ids: batch.join(',') });
+          if (!Array.isArray(raw.songs)) throw new UpstreamError('网易云音乐歌曲详情请求失败');
+          raw.songs.forEach((song: any) => byId.set(String(song.id), song));
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(NETEASE_SONG_DETAIL_CONCURRENCY, batches.length) }, worker));
+    }
+    return ids.flatMap((id) => byId.get(id) ?? []);
+  }
+
+  /** 上游 tracks 最多返回 1000 首，完整列表需按 trackIds 或云盘 offset 补齐。 */
+  private async allPlaylistTracks(id: string, playlist: any): Promise<any[]> {
+    const tracks: any[] = playlist.tracks || [];
+    const ids = this.playlistTrackIds(playlist);
+    if (ids) return ids.length > tracks.length ? this.tracksForIds(ids, tracks) : tracks;
+    const total = Number(playlist.trackCount) || 0;
+    const all = [...tracks];
+    while (all.length < total) {
+      const page: any[] = (await this.fetchPlaylist(id, { n: NETEASE_SONG_DETAIL_BATCH, offset: all.length })).tracks || [];
+      if (!page.length) break;
+      all.push(...page);
+    }
+    return all;
+  }
+
+  private playlistDetailOf(playlist: any, tracks: any[]): PlaylistDetail {
+    return this.playlistFavorites.apply({ ...mapPlaylist(playlist), tracks: tracks.map((item: any) => this.withFavoriteTrack(mapTrack(item))) },
       typeof playlist.subscribed === 'boolean' ? playlist.subscribed : undefined);
+  }
+
+  async getPlaylistDetail(id: string, trackLimit: number = -1): Promise<PlaylistDetail> {
+    const playlist = await this.fetchPlaylist(id, { n: trackLimit === -1 ? NETEASE_SONG_DETAIL_BATCH : trackLimit });
+    const tracks = trackLimit === 0 ? [] : trackLimit === -1
+      ? await this.allPlaylistTracks(id, playlist)
+      : (playlist.tracks || []).slice(0, trackLimit);
+    return this.playlistDetailOf(playlist, tracks);
+  }
+
+  /** 首页刷新完整 trackIds 快照；后续页命中快照时只请求本页歌曲详情。 */
+  private async playlistPage(id: string, offset: number, limit: number): Promise<{ playlist: any; ids?: string[]; tracks: any[]; total: number }> {
+    const snapshot = offset > 0 ? playlistSnapshots.get(this.musicU, id) : undefined;
+    if (snapshot) {
+      const tracks = await this.tracksForIds(snapshot.ids.slice(offset, offset + limit));
+      return { playlist: snapshot.playlist, ids: snapshot.ids, tracks, total: snapshot.ids.length };
+    }
+    const playlist = await this.fetchPlaylist(id, { n: limit, offset });
+    const ids = this.playlistTrackIds(playlist);
+    if (ids) {
+      const { tracks: _tracks, trackIds: _trackIds, ...meta } = playlist;
+      playlistSnapshots.set(this.musicU, id, { playlist: meta, ids });
+    }
+    const tracks = ids ? await this.tracksForIds(ids.slice(offset, offset + limit), playlist.tracks || []) : (playlist.tracks || []).slice(0, limit);
+    return { playlist, ids, tracks, total: ids ? ids.length : Number(playlist.trackCount) || 0 };
+  }
+
+  async getPlaylistDetailPage(id: string, offset: number, limit: number): Promise<PlaylistDetailPage> {
+    const { playlist, tracks, total } = await this.playlistPage(id, offset, limit);
+    return { ...this.playlistDetailOf(playlist, tracks), offset, limit, hasMore: offset + limit < total, totalCount: total };
   }
 
   async getDailyTracks(): Promise<Track[]> {
@@ -353,6 +455,28 @@ export class NeteaseClient extends MusicClientBase {
     return this.withFavoriteTracks(tracks);
   }
 
+  /** 每页都用红心歌单的完整 trackIds 刷新收藏状态，避免只记住已读取的页。 */
+  async userFavoriteTracksPage(offset: number, limit: number): Promise<TrackPage> {
+    let likedId = offset > 0 ? likedPlaylistIds.get(this.musicU, 'liked') : undefined;
+    if (!likedId) {
+      const { likedPlaylist } = await this.loadUserPlaylists();
+      if (!likedPlaylist) {
+        this.clearFavoriteTracks();
+        return { items: [], offset, limit, hasMore: false, totalCount: 0 };
+      }
+      likedId = likedPlaylist.id;
+      likedPlaylistIds.set(this.musicU, 'liked', likedId);
+    }
+    const { ids, tracks, total } = await this.playlistPage(likedId, offset, limit);
+    if (ids) {
+      this.clearFavoriteTracks();
+      ids.forEach((id) => this.addFavoriteTrack(id));
+    }
+    const items = tracks.map((item: any) => mapTrack(item));
+    if (!ids) items.forEach((track) => this.addFavoriteTrack(track.id));
+    return { items: this.withFavoriteTracks(items), offset, limit, hasMore: offset + limit < total, totalCount: total };
+  }
+
   async getUserMe(): Promise<UserProfile> {
     const raw = await this.call('user_detail');
     return mapUserDetail(raw);
@@ -360,7 +484,7 @@ export class NeteaseClient extends MusicClientBase {
 
   async favoriteTrack(id: string, status: boolean): Promise<{ success: boolean; status: boolean }> {
     const curStatus = this.hasFavoriteTrack(id);
-    const raw = await this.call('song_like', { id, like: status ? 'true' : 'false' });
+    const raw = await this.afterWrite(undefined, () => this.call('song_like', { id, like: status ? 'true' : 'false' }));
     if (raw.code !== 200) {
       return { success: false, status: curStatus };
     }
@@ -382,31 +506,31 @@ export class NeteaseClient extends MusicClientBase {
   }
 
   async deletePlaylist(id: string): Promise<{ success: boolean }> {
-    const raw = await this.call('playlist_delete', { id });
+    const raw = await this.afterWrite(id, () => this.call('playlist_delete', { id }));
     return { success: raw.code === undefined || Number(raw.code) === 200 };
   }
 
   async updatePlaylist(id: string, name: string, description: string): Promise<Playlist> {
-    await this.call('playlist_update', { id, name, desc: description });
+    await this.afterWrite(id, () => this.call('playlist_update', { id, name, desc: description }));
     const detail = await this.getPlaylistDetail(id, 0);
     return { ...detail, name: name || detail.name, description };
   }
 
   async addTrackToPlaylist(playlistId: string, trackId: string): Promise<{ success: boolean }> {
-    const raw = await this.call('playlist_tracks', { pid: playlistId, tracks: trackId, op: 'add' });
+    const raw = await this.afterWrite(playlistId, () => this.call('playlist_tracks', { pid: playlistId, tracks: trackId, op: 'add' }));
     return { success: raw.code === undefined || Number(raw.code) === 200 };
   }
 
   /** 上游支持逗号分隔的歌曲列表；请求级错误继续由 HTTP 错误处理。 */
   async addTracksToPlaylist(playlistId: string, trackIds: string[]): Promise<{ id: string }[]> {
     if (!trackIds.length) return [];
-    const raw = await this.call('playlist_tracks', { pid: playlistId, tracks: trackIds.join(','), op: 'add' });
+    const raw = await this.afterWrite(playlistId, () => this.call('playlist_tracks', { pid: playlistId, tracks: trackIds.join(','), op: 'add' }));
     if (raw.code !== undefined && Number(raw.code) !== 200) throw new UpstreamError('网易云音乐添加歌曲失败');
     return [];
   }
 
   async removeTrack(playlistId: string, trackId: string): Promise<{ success: boolean }> {
-    const raw = await this.call('playlist_tracks', { pid: playlistId, tracks: trackId, op: 'del' });
+    const raw = await this.afterWrite(playlistId, () => this.call('playlist_tracks', { pid: playlistId, tracks: trackId, op: 'del' }));
     return { success: raw.code === undefined || Number(raw.code) === 200 };
   }
 

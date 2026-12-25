@@ -5,6 +5,9 @@ import { NotFoundError, UnplayableError, UpstreamError } from '../errors';
 import { getQQPlaylistCategoryEntries, getQQPlaylistCategoryMap } from '../playlistCategories';
 import { resolveTrackUrlWithFallback } from '../trackUrl';
 
+/** 歌单详情每次向上游请求的原始位置窗口大小。 */
+const QQ_PLAYLIST_WINDOW = 1000;
+
 export function normalizeQQCredentials(cookie: string = ''): { uin: string; qm_keyst: string } {
   const getCookie = (name: string): string => {
     if (!cookie || !name) return '';
@@ -117,14 +120,40 @@ export class QQClient extends MusicClientBase {
     return { items, offset, limit, hasMore: items.length === limit };
   }
 
-  async getPlaylistDetail(id: string, trackLimit: number = -1): Promise<PlaylistDetail> {
-    const upstreamLimit = trackLimit === -1 ? 1000 : trackLimit === 0 ? 1 : trackLimit;
-    const result = await this.call('playlist_detail', { id, trackLimit, limit: upstreamLimit, offset: 0 });
-    const playlist = result.playlist;
-    if (!playlist) {
+  private async fetchPlaylist(id: string, trackLimit: number, limit: number, offset: number): Promise<any> {
+    const result = await this.call('playlist_detail', { id, trackLimit, limit, offset });
+    if (!result.playlist) {
       throw new NotFoundError('Playlist not found');
     }
-    const tracks = trackLimit !== 0 ? (playlist.tracks || []).slice(0, upstreamLimit).map((item: any) => this.withFavoriteTrack(mapTrack(item))) : [];
+    return result.playlist;
+  }
+
+  /**
+   * offset 是上游原始位置。上游会剔除窗口内不可用的歌曲，并把 trackCount 减去剔除数，
+   * 因此中间页可能不足一页；读到的位置达到本次 trackCount 才是末页。
+   */
+  private async allPlaylistTracks(id: string, playlist: any): Promise<any[]> {
+    const tracks: any[] = [...(playlist.tracks || [])];
+    const seen = new Set(tracks.map((track: any) => String(track.mid ?? track.id)));
+    let page = playlist;
+    for (let offset = 0; (page.tracks || []).length > 0 && offset + page.tracks.length < (Number(page.trackCount) || 0);) {
+      offset += QQ_PLAYLIST_WINDOW;
+      page = await this.fetchPlaylist(id, -1, QQ_PLAYLIST_WINDOW, offset);
+      const fresh = (page.tracks || []).filter((track: any) => !seen.has(String(track.mid ?? track.id)));
+      if (!fresh.length) break;
+      fresh.forEach((track: any) => seen.add(String(track.mid ?? track.id)));
+      tracks.push(...fresh);
+    }
+    return tracks;
+  }
+
+  async getPlaylistDetail(id: string, trackLimit: number = -1): Promise<PlaylistDetail> {
+    const upstreamLimit = trackLimit === -1 ? QQ_PLAYLIST_WINDOW : trackLimit === 0 ? 1 : trackLimit;
+    const playlist = await this.fetchPlaylist(id, trackLimit, upstreamLimit, 0);
+    const rawTracks = trackLimit === 0 ? [] : trackLimit === -1
+      ? await this.allPlaylistTracks(id, playlist)
+      : (playlist.tracks || []).slice(0, upstreamLimit);
+    const tracks = rawTracks.map((item: any) => this.withFavoriteTrack(mapTrack(item)));
     const mapped = mapPlaylist(playlist);
     // QQ 详情会将 host_uin 置为 0；仅在身份缺失时通过本人创建列表核实归属。
     // 有效的其他创建者 ID 必须保留，不能因与当前账号不同就额外查询。
@@ -135,7 +164,8 @@ export class QQClient extends MusicClientBase {
       const owned = (created?.playlist || []).find((item: any) => String(item.id) === id);
       if (owned) mapped.creator = { ...mapPlaylist(owned).creator!, id: this.uin };
     }
-    return this.playlistFavorites.apply({ ...mapped, tracks },
+    // 全量读取时以实际可用歌曲数为准，上游 trackCount 只扣除了首个窗口内剔除的歌曲。
+    return this.playlistFavorites.apply({ ...mapped, ...(trackLimit === -1 ? { trackCount: tracks.length } : {}), tracks },
       typeof playlist.subscribed === 'boolean' ? playlist.subscribed : undefined);
   }
 
